@@ -186,8 +186,24 @@ async function select($: EngineInterface, c: Child): Promise<void> {
 async function reply($: EngineInterface, id: string, text: string): Promise<void> {
   const body = text.trim()
   if (body === '') return
-  const res = await $.session.send({ to: { sessionId: id }, text: body })
-  const note = res.isDelivered ? `보냈습니다: ${body.slice(0, 60)}` : `못 보냈습니다: ${res.reason}`
+  // 앱의 세션 메시지 경로: 멈춘 세션에도 닿고, 바쁜 세션이면 대기열에 넣는다.
+  // ($.session.send 는 지금 실행 중인 프로세스에만 닿아 대기 세션에 실패했다.)
+  let note: string
+  try {
+    const res = await $.mcp.call(SERVER, 'send_message', {
+      session_id: id,
+      message: `[오케스트레이터 띠에서 사용자가 직접 입력한 답장]\n${body}`,
+    })
+    const text = textOf(res)
+    const delivery = text.match(/delivery:\s*(\w+)/)?.[1]
+    note = res.isError
+      ? `못 보냈습니다: ${text.slice(0, 100)}`
+      : delivery === 'queued'
+        ? `대기열에 넣었습니다(그 세션의 현재 작업이 끝나면 전달): ${body.slice(0, 40)}`
+        : `보냈습니다: ${body.slice(0, 60)}`
+  } catch (err) {
+    note = `못 보냈습니다: ${String(err).slice(0, 100)}`
+  }
   await update($, sent, () => note)
   $.ui.toast(note)
 }
