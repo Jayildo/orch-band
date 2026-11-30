@@ -86,9 +86,21 @@ export function questionOf(report: string): string {
   return waiting[waiting.length - 1] ?? ''
 }
 
-export function phaseOf(isRunning: boolean, question: string): Phase {
+// 일이 끝났다는 뜻의 문구: 머지·배포·확인을 마쳤거나 남은 일이 없다고 말한 보고.
+const FINISHED =
+  /(머지|배포|확인|마무리|\/end)[^.\n]{0,30}(했습니다|마쳤|끝났|완료)|남은 (일|작업)(은|이)? ?(없|더 없)|닫아도 됩/
+
+// 질문이 없고, PR이 머지됐거나 보고문이 끝났다고 말하면 완료로 본다.
+export function phaseOf(
+  isRunning: boolean,
+  question: string,
+  report = '',
+  prState?: string,
+): Phase {
   if (isRunning) return 'working'
-  return question !== '' ? 'waiting' : 'idle'
+  if (question !== '') return 'waiting'
+  if (prState === 'MERGED' || FINISHED.test(report)) return 'done'
+  return 'idle'
 }
 
 function textOf(res: { content: any[] }): string {
@@ -130,7 +142,7 @@ async function refresh($: EngineInterface): Promise<void> {
           const { isRunning, ...rest } = r
           return {
             ...rest,
-            phase: phaseOf(isRunning, question),
+            phase: phaseOf(isRunning, question, report, r.prState),
             summary: summaryOf(report, r.title),
             question,
           }
@@ -219,14 +231,44 @@ export function repoColor(repo: string): string {
   return REPO_COLORS[h % REPO_COLORS.length] ?? '#4fc1ff'
 }
 
+// 완료된 세션에 /end 를 시킨다. 메시지는 앱의 세션 메시지 경로로 보낸다.
+async function endSession($: EngineInterface, id: string): Promise<void> {
+  await reply(
+    $,
+    id,
+    '작업이 끝났으면 `end` 스킬을 실행해 마무리하세요(Skill 도구, skill: "end"). ' +
+      '같은 저장소의 다른 세션이 쓴 HANDOFF 내용은 지우지 마세요. 끝나면 결과를 짧게 적어 주세요.',
+  )
+}
+
+// 세션을 닫는다(archive). 사용자가 버튼을 누른 것이 승인이다.
+async function closeSession($: EngineInterface, id: string): Promise<void> {
+  let note: string
+  try {
+    const res = await $.mcp.call(SERVER, 'archive_session', {
+      session_id: id,
+      reason: '오케스트레이터 띠에서 사용자가 닫기를 눌렀습니다',
+    })
+    const text = textOf(res)
+    note = res.isError ? `못 닫았습니다: ${text.slice(0, 100)}` : '세션을 닫았습니다.'
+  } catch (err) {
+    note = `못 닫았습니다: ${String(err).slice(0, 100)}`
+  }
+  await update($, sent, () => note)
+  $.ui.toast(note)
+  await refresh($)
+}
+
 const PHASE_LABEL: Record<Phase, string> = {
   working: '● 작업 중',
   waiting: '◆ 답변 대기',
+  done: '✔ 완료',
   idle: '○ 대기    ',
 }
 const PHASE_COLOR: Record<Phase, string | undefined> = {
   working: 'green',
   waiting: 'yellow',
+  done: '#6cb6ff',
   idle: undefined,
 }
 
@@ -265,7 +307,7 @@ export const register: Register = on => {
     }
 
     const count = (p: Phase) => b.children.filter(c => c.phase === p).length
-    const order: Record<Phase, number> = { waiting: 0, working: 1, idle: 2 }
+    const order: Record<Phase, number> = { waiting: 0, working: 1, done: 2, idle: 3 }
     const rows = [...b.children].sort((x, y) => order[x.phase] - order[y.phase])
     const sel = await read($, selected)
 
@@ -275,7 +317,7 @@ export const register: Register = on => {
           <Box flexShrink={1} minWidth={0}>
             <Text bold wrap="truncate-end">
               하위 세션 {b.children.length}개 · 작업 중 {count('working')} · 답변 대기{' '}
-              {count('waiting')}
+              {count('waiting')} · 완료 {count('done')}
             </Text>
           </Box>
           <Box columnGap={1} flexShrink={0}>
@@ -323,7 +365,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Input, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Input, Link, Text } = $.ui.resolve(e)
     const d = await read($, detail)
     const b = await read($, board)
     const id = await read($, selected)
@@ -377,6 +419,22 @@ export const register: Register = on => {
               어려운 작업은 그 세션을 열어 직접 승인해야 진행됩니다.
             </Text>
             {d.link !== undefined && <Link href={d.link} label="이 세션 열기 →" />}
+            {note !== null && <Text dimColor>{note}</Text>}
+          </Box>
+        )}
+        {(c?.phase === 'done' || c?.phase === 'idle') && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text bold color={PHASE_COLOR.done}>
+              마무리
+            </Text>
+            <Text dimColor wrap="wrap">
+              /end 실행: 그 세션에 HANDOFF·메모리 정리(/end)를 시킵니다. 닫기: 세션을
+              archive합니다(나중에 다시 열 수 있음). /end가 끝난 뒤에 닫으세요.
+            </Text>
+            <Box columnGap={1}>
+              <Button key={`end-${d.id}`} label="/end 실행" onPress={() => endSession($, d.id)} />
+              <Button key={`close-${d.id}`} label="닫기" onPress={() => closeSession($, d.id)} />
+            </Box>
             {note !== null && <Text dimColor>{note}</Text>}
           </Box>
         )}

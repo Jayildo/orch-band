@@ -1,4 +1,4 @@
-export type Phase = 'working' | 'waiting' | 'idle'
+export type Phase = 'working' | 'waiting' | 'done' | 'idle'
 
 export type Child = {
   id: string

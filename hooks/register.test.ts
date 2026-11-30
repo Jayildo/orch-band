@@ -26,9 +26,23 @@ import { phaseOf, questionOf, repoOf, summaryOf } from './register'
     expect(phaseOf(true, '머지할까요?')).toBe('working')
   })
 
-  test('끝난 보고는 대기', () => {
+  test('질문 없는 일반 보고는 대기', () => {
     const r = 'CSV 파일을 만들어 보냈습니다. 24종입니다.'
-    expect(phaseOf(false, questionOf(r))).toBe('idle')
+    expect(phaseOf(false, questionOf(r), r)).toBe('idle')
+  })
+
+  test('PR이 머지됐고 질문이 없으면 완료', () => {
+    expect(phaseOf(false, '', '테스트를 고쳤습니다.', 'MERGED')).toBe('done')
+  })
+
+  test('머지·배포를 마쳤다는 보고는 완료', () => {
+    const r = 'PR #12를 머지했고 운영 배포까지 확인했습니다. 이 세션에서 남은 작업은 없습니다.'
+    expect(phaseOf(false, questionOf(r), r)).toBe('done')
+  })
+
+  test('완료 문구가 있어도 질문이 있으면 답변 대기', () => {
+    const r = 'PR을 머지했습니다.\n\n다음 작업도 진행할까요?'
+    expect(phaseOf(false, questionOf(r), r, 'MERGED')).toBe('waiting')
   })
 
   test('repo는 폴더 마지막 이름', () => {
