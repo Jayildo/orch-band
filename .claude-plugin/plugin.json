@@ -1,0 +1,1 @@
+{ "name": "orch-band", "version": "0.1.0", "description": "입력창 위 띠에 이 세션이 띄운 하위 세션들의 상태를 보여 준다", "types": "./types/index.d.ts" }

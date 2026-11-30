@@ -1,0 +1,5 @@
+{
+  "name": "orch-band",
+  "owner": { "name": "Jayildo" },
+  "plugins": [{ "name": "orch-band", "source": "./" }]
+}
