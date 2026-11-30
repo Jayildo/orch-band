@@ -16,6 +16,12 @@ import { phaseOf, questionOf, repoOf, summaryOf } from './register'
     expect(phaseOf(false, questionOf(r))).toBe('waiting')
   })
 
+  test('지난 승인보다 남은 승인 요청 줄을 질문으로 고른다', () => {
+    const r =
+      'PR 세 개는 이미 직접 승인을 받아 머지했습니다.\n\n적용하려면 이 세션에 "적용 승인"이라고 직접 답해 주셔야 합니다.'
+    expect(questionOf(r)).toBe('적용하려면 이 세션에 "적용 승인"이라고 직접 답해 주셔야 합니다.')
+  })
+
   test('작업 중이면 질문이 있어도 작업 중', () => {
     expect(phaseOf(true, '머지할까요?')).toBe('working')
   })

@@ -72,7 +72,7 @@ export function summaryOf(report: string, fallback: string): string {
 
 // 사용자의 지시(머지·승인)를 기다린다는 뜻의 문구.
 const AWAITING =
-  /머지(는|와)?\s?(하지 않|안\s?(했|함|한))|머지[^.\n]{0,20}(승인|기다)|승인(이)?\s?필요|승인을\s?기다|직접 승인|답(을|변을)?\s?기다/
+  /머지(는|와)?\s?(하지 않|안\s?(했|함|한))|머지[^.\n]{0,20}(승인|기다)|승인(이)?\s?필요|승인을\s?기다|직접 승인|답(을|변을)?\s?기다|(답|승인|지시)(해|를)?\s?주(셔야|세요|시면)/
 
 // 멈춘 세션이 사용자 답을 기다리는지 본다: 보고문 끝부분의 물음표 줄,
 // 없으면 머지·승인을 기다린다는 줄. 해당 줄을 질문으로 돌려준다.
@@ -81,8 +81,9 @@ export function questionOf(report: string): string {
   const asked = tail.filter(l => l.includes('?'))
   if (asked.length > 0) return asked[asked.length - 1] ?? ''
   const all = report.split('\n').map(plain).filter(l => l !== '')
+  // 마지막 줄을 쓴다: 앞쪽은 "이미 승인을 받아 머지했고"처럼 지난 일을 말하기 쉽다.
   const waiting = all.filter(l => AWAITING.test(l))
-  return waiting[0] ?? ''
+  return waiting[waiting.length - 1] ?? ''
 }
 
 export function phaseOf(isRunning: boolean, question: string): Phase {
@@ -165,6 +166,7 @@ async function loadDetail($: EngineInterface, id: string): Promise<void> {
     d = {
       id,
       name: String(s.name ?? s.title ?? id),
+      link: typeof s.link === 'string' ? s.link : undefined,
       facts,
       lastReport: report === '' ? `(최근 ${EVENTS}개 메시지 안에 보고문이 없습니다)` : report.slice(0, 3000),
       at,
@@ -179,7 +181,7 @@ async function select($: EngineInterface, c: Child): Promise<void> {
   await update($, selected, () => c.id)
   await update($, detail, () => null)
   await update($, sent, () => null)
-  await $.ui.open({ id: PANE, title: `${c.name} / ${c.repo}` })
+  await $.ui.open({ id: PANE, title: `${c.repo} / ${c.name}` })
   await loadDetail($, c.id)
 }
 
@@ -206,6 +208,15 @@ async function reply($: EngineInterface, id: string, text: string): Promise<void
   }
   await update($, sent, () => note)
   $.ui.toast(note)
+}
+
+// repo마다 고정된 색. 상태 색(초록·노랑)과 겹치지 않는 색만 쓴다.
+const REPO_COLORS = ['#4fc1ff', '#c586c0', '#4ec9b0', '#ce9178', '#9cdcfe', '#d7a0ff', '#f78c6c']
+
+export function repoColor(repo: string): string {
+  let h = 0
+  for (const ch of repo) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return REPO_COLORS[h % REPO_COLORS.length] ?? '#4fc1ff'
 }
 
 const PHASE_LABEL: Record<Phase, string> = {
@@ -289,14 +300,16 @@ export const register: Register = on => {
               >
                 {PHASE_LABEL[c.phase].trimEnd()}
               </Text>
+              <Text wrap="truncate-end" bold color={repoColor(c.repo)}>
+                {c.repo}
+              </Text>
+              <Text dimColor>/</Text>
               <Button
                 key={`open-${c.id}`}
                 label={sel === c.id ? `▸ ${c.name}` : c.name}
                 onPress={() => select($, c)}
               />
-              <Text wrap="truncate-end" dimColor>
-                / {c.repo}
-              </Text>
+              <Text dimColor>/</Text>
             </Box>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end" dimColor={c.phase === 'idle'}>
@@ -310,7 +323,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Input, Text } = $.ui.resolve(e)
+    const { Box, Input, Link, Text } = $.ui.resolve(e)
     const d = await read($, detail)
     const b = await read($, board)
     const id = await read($, selected)
@@ -336,7 +349,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text bold>
-          {d.name} / {c?.repo ?? '-'}
+          <Text color={repoColor(c?.repo ?? '-')}>{c?.repo ?? '-'}</Text> / {d.name}
         </Text>
         <Text color={c ? PHASE_COLOR[c.phase] : undefined}>
           {c ? PHASE_LABEL[c.phase].trim() : '-'}
@@ -360,8 +373,10 @@ export const register: Register = on => {
               onSubmit={value => reply($, d.id, value)}
             />
             <Text dimColor wrap="wrap">
-              운영 DB 변경처럼 되돌리기 어려운 작업은 그 세션에 직접 승인해야 진행됩니다.
+              여기서 보낸 답장은 다른 세션이 보낸 메시지로 도착합니다. 운영 DB 변경처럼 되돌리기
+              어려운 작업은 그 세션을 열어 직접 승인해야 진행됩니다.
             </Text>
+            {d.link !== undefined && <Link href={d.link} label="이 세션 열기 →" />}
             {note !== null && <Text dimColor>{note}</Text>}
           </Box>
         )}

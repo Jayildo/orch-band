@@ -21,6 +21,7 @@ export type Board = {
 export type Detail = {
   id: string
   name: string
+  link?: string
   facts: string[]
   lastReport: string
   error?: string
