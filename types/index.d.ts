@@ -1,8 +1,13 @@
+export type Phase = 'working' | 'waiting' | 'idle'
+
 export type Child = {
   id: string
   name: string
   title: string
-  isRunning: boolean
+  repo: string
+  phase: Phase
+  summary: string
+  question: string
   prNumber?: number
   prState?: string
 }
@@ -25,10 +30,11 @@ export type Detail = {
 declare module 'claude-code' {
   interface PluginState {
     'orch-band': {
-      board: Board | null
+      board: Shaped<Board | null>
       isHidden: boolean
       selected: string | null
       detail: Detail | null
+      sent: string | null
     }
   }
 }
