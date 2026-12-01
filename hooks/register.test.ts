@@ -49,6 +49,8 @@ import { phaseOf, questionOf, repoOf, summaryOf } from './register'
     expect(repoOf('C:\\work\\my-app')).toBe('my-app')
     expect(repoOf('/home/me/api/')).toBe('api')
     expect(repoOf(undefined)).toBe('-')
+    expect(repoOf('C:\\work\\my-app\\.claude\\worktrees\\brave-cat-1a2b3c')).toBe('my-app')
+    expect(repoOf('/home/me/api/.claude/worktrees/x')).toBe('api')
   })
 
   test('요약은 첫 문장, 마크다운 제거', () => {
