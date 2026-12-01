@@ -39,7 +39,7 @@ export function repoOf(cwd: unknown): string {
   const parts = cwd.split(/[\\/]+/).filter(p => p !== '')
   // worktree(…/<repo>/.claude/worktrees/<name>)면 .claude 앞의 저장소 폴더 이름을 쓴다.
   const wt = parts.lastIndexOf('worktrees')
-  if (wt >= 2 && parts[wt - 1] === '.claude') return parts[wt - 2]
+  if (wt >= 2 && parts[wt - 1] === '.claude') return parts[wt - 2] ?? '-'
   return parts[parts.length - 1] ?? '-'
 }
 
