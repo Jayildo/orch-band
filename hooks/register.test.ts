@@ -3,9 +3,10 @@ import { expect, test } from 'claude-code/testing'
 import { pendingCardOf, phaseOf, projectDirName, questionOf, repoOf, summaryOf } from './register'
 
 const j = (o: unknown) => JSON.stringify(o)
-const wrap = (ask?: string) =>
-  j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'r', ...(ask ? { ask } : {}) } }] } })
+const wrap = (ask?: string, actions?: unknown[]) =>
+  j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'r', ...(ask ? { ask } : {}), ...(actions ? { actions } : {}) } }] } })
 const userSays = (t: string) => j({ type: 'user', message: { role: 'user', content: t } })
+const q = (log: string[]) => pendingCardOf(log.join('\n'))?.question ?? null
 
 {
   test('기록 폴더 이름은 영문·숫자 외를 -로', () => {
@@ -14,26 +15,37 @@ const userSays = (t: string) => j({ type: 'user', message: { role: 'user', conte
     )
   })
 
-  test('마지막 사용자 입력 뒤 wrap_up ask가 있으면 그 질문', () => {
-    const log = ['{"partial', userSays('진행해'), wrap('main에 머지해 운영에 배포할까요?'), j({ type: 'assistant', message: { content: [{ type: 'text', text: '보고' }] } })].join('\n')
-    expect(pendingCardOf(log)).toBe('main에 머지해 운영에 배포할까요?')
+  test('마지막 사용자 입력 뒤 wrap_up ask가 있으면 그 질문과 버튼', () => {
+    const log = ['{"partial', userSays('진행해'), wrap('배포할까요?', [{ label: '색인·배포 둘 다' }, { label: '재시도 수정만 배포' }]), j({ type: 'assistant', message: { content: [{ type: 'text', text: '보고' }] } })]
+    expect(pendingCardOf(log.join('\n'))).toEqual({
+      question: '배포할까요?',
+      options: ['색인·배포 둘 다', '재시도 수정만 배포'],
+      appActions: [],
+    })
+  })
+
+  test('앱 버튼(commit 등)은 답 버튼과 따로', () => {
+    const card = pendingCardOf(wrap('커밋할까요?', [{ action: 'commit', label: '' }, { label: '나중에' }]))
+    expect(card?.options).toEqual(['나중에'])
+    expect(card?.appActions).toEqual(['commit'])
   })
 
   test('ask 없는 wrap_up은 기다림 없음, 카드 뒤 사용자 답이 오면 단서 없음', () => {
-    expect(pendingCardOf([userSays('a'), wrap()].join('\n'))).toBe('')
-    expect(pendingCardOf([wrap('머지할까요?'), userSays('머지해')].join('\n'))).toBe(null)
+    expect(q([userSays('a'), wrap()])).toBe('')
+    expect(pendingCardOf([userSays('a'), wrap(undefined, [{ label: 'x' }])].join('\n'))?.options).toEqual([])
+    expect(q([wrap('머지할까요?'), userSays('머지해')])).toBe(null)
   })
 
-  test('질문 대화창은 답(tool_result)이 오기 전까지 대기', () => {
-    const ask = j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: { questions: [{ question: '어느 안으로?' }] } }] } })
+  test('질문 대화창은 답(tool_result)이 오기 전까지 대기, 선택지도 읽음', () => {
+    const ask = j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: { questions: [{ question: '어느 안으로?', options: [{ label: 'A안' }, { label: 'B안' }] }] } }] } })
     const answer = j({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'A' }] } })
-    expect(pendingCardOf(ask)).toBe('어느 안으로?')
-    expect(pendingCardOf([ask, answer].join('\n'))).toBe(null)
+    expect(pendingCardOf(ask)).toEqual({ question: '어느 안으로?', options: ['A안', 'B안'], appActions: [] })
+    expect(q([ask, answer])).toBe(null)
   })
 
   test('isMeta 주입 메시지는 답으로 치지 않음', () => {
     const meta = j({ type: 'user', isMeta: true, message: { content: '알림' } })
-    expect(pendingCardOf([wrap('배포할까요?'), meta].join('\n'))).toBe('배포할까요?')
+    expect(q([wrap('배포할까요?'), meta])).toBe('배포할까요?')
   })
 
   test('물음표로 끝나는 보고는 답변 대기', () => {

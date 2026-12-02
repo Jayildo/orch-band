@@ -8,6 +8,9 @@ export type Child = {
   phase: Phase
   summary: string
   question: string
+  // 카드의 답 버튼 문구(누르면 그 문구를 답장으로 보냄)와, 그 세션에서만 누를 수 있는 앱 버튼 이름
+  options?: string[]
+  appActions?: string[]
   prNumber?: number
   prState?: string
 }

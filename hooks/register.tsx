@@ -4,7 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Board, Child, Detail, Phase } from '../types'
 
 // 필드가 바뀌면 shape 태그를 올린다: 예전 판이 저장한 값을 버린다.
-const board = atom({ plugin: 'orch-band', key: 'board' } as const, null, { shape: 'board-2' })
+const board = atom({ plugin: 'orch-band', key: 'board' } as const, null, { shape: 'board-3' })
 const isHidden = atom({ plugin: 'orch-band', key: 'isHidden' } as const, false)
 const selected = atom({ plugin: 'orch-band', key: 'selected' } as const, null)
 const detail = atom({ plugin: 'orch-band', key: 'detail' } as const, null)
@@ -15,7 +15,13 @@ const PANE = 'orch-detail'
 const SERVER = 'ccd_session_mgmt'
 const EVENTS = 12
 
-type Row = Omit<Child, 'phase' | 'summary' | 'question'> & { isRunning: boolean; cwd: string }
+type Row = Omit<Child, 'phase' | 'summary' | 'question' | 'options' | 'appActions'> & {
+  isRunning: boolean
+  cwd: string
+}
+
+// 답 안 한 카드: 질문, 답 버튼 문구, 앱 버튼(commit·create_pr 등, 그 세션에서만 누를 수 있음).
+export type Card = { question: string; options: string[]; appActions: string[] }
 
 // 하위 세션 기록 파일(~/.claude/projects/<폴더>/<세션>.jsonl)의 끝부분만 읽는다.
 const TAIL_BYTES = 512 * 1024
@@ -32,11 +38,15 @@ function textOfContent(content: unknown): string {
 }
 
 // 기록 끝부분에서, 사용자가 아직 답하지 않은 카드(wrap_up의 ask, 질문 대화창)를 찾는다.
-// 마지막 사용자 입력 뒤에 질문 있는 카드가 있으면 그 질문, 질문 없는 wrap_up으로 끝났으면 ''
-// (기다리는 것 없음), 카드 단서가 아예 없으면 null(보고문 문구로 짐작해야 함).
-export function pendingCardOf(jsonl: string): string | null {
-  let pending: string | null = null
+// 마지막 사용자 입력 뒤에 질문 있는 카드가 있으면 그 카드, 질문 없는 wrap_up으로 끝났으면
+// question이 ''인 카드(기다리는 것 없음), 카드 단서가 아예 없으면 null(보고문 문구로 짐작해야 함).
+export function pendingCardOf(jsonl: string): Card | null {
+  let pending: Card | null = null
   let askId = ''
+  const labels = (xs: unknown, key: string): string[] =>
+    Array.isArray(xs)
+      ? xs.map((x: any) => (typeof x?.[key] === 'string' ? x[key].trim() : '')).filter(s => s !== '')
+      : []
   for (const line of jsonl.split('\n')) {
     if (!line.startsWith('{')) continue
     let o: any
@@ -51,11 +61,22 @@ export function pendingCardOf(jsonl: string): string | null {
         if (c?.type !== 'tool_use') continue
         if (c.name === 'mcp__ccd_turn__wrap_up') {
           const ask = typeof c.input?.ask === 'string' ? c.input.ask.trim() : ''
-          pending = ask
+          const actions: any[] = ask !== '' && Array.isArray(c.input?.actions) ? c.input.actions : []
+          // 답 버튼은 label만, 앱 버튼(commit 등)은 action 이름으로 따로 둔다.
+          pending = {
+            question: ask,
+            options: labels(actions.filter(a => typeof a?.action !== 'string'), 'label'),
+            appActions: labels(actions.filter(a => typeof a?.action === 'string'), 'action'),
+          }
           askId = ''
         } else if (c.name === 'AskUserQuestion') {
-          const q = c.input?.questions?.[0]?.question
-          pending = typeof q === 'string' && q.trim() !== '' ? q.trim() : '질문 대화창에 답해 주세요'
+          const q0 = c.input?.questions?.[0]
+          const q = typeof q0?.question === 'string' ? q0.question.trim() : ''
+          pending = {
+            question: q !== '' ? q : '질문 대화창에 답해 주세요',
+            options: labels(q0?.options, 'label'),
+            appActions: [],
+          }
           askId = typeof c.id === 'string' ? c.id : ''
         }
       }
@@ -78,7 +99,7 @@ export function pendingCardOf(jsonl: string): string | null {
 }
 
 // 그 세션 폴더의 가장 최근 기록 파일에서 답 안 한 카드를 읽는다. 못 읽으면 null.
-async function cardOf($: EngineInterface, projectsDir: string, cwd: string): Promise<string | null> {
+async function cardOf($: EngineInterface, projectsDir: string, cwd: string): Promise<Card | null> {
   if (projectsDir === '' || cwd === '') return null
   try {
     const dir = `${projectsDir}/${projectDirName(cwd)}`
@@ -237,13 +258,16 @@ async function refresh($: EngineInterface): Promise<void> {
           // 카드(앱의 다음 단계 상자·질문 대화창)가 가장 정확하다. 질문 없는 카드로 끝났으면
           // 기다리는 것 없음. 카드 단서가 없을 때만 보고문 문구로 짐작한다.
           const card = cards[i] ?? null
-          const question = r.isRunning ? '' : card !== null ? card : questionOf(report)
+          const question = r.isRunning ? '' : card !== null ? card.question : questionOf(report)
           const { isRunning, cwd: _cwd, ...rest } = r
+          const shown = !r.isRunning && card !== null && card.question !== ''
           return {
             ...rest,
             phase: phaseOf(isRunning, question, report, r.prState),
             summary: summaryOf(report, r.title),
             question,
+            ...(shown && card.options.length > 0 ? { options: card.options } : {}),
+            ...(shown && card.appActions.length > 0 ? { appActions: card.appActions } : {}),
           }
         })
         snapshot = { children, at }
@@ -319,6 +343,16 @@ async function reply($: EngineInterface, id: string, text: string): Promise<void
   }
   await update($, sent, () => note)
   $.ui.toast(note)
+}
+
+// 그 세션을 메인 화면에 띄운다. (claude:// 링크는 데스크톱 세부창에서 링크로 그려지지 않는다.)
+async function openSession($: EngineInterface, id: string): Promise<void> {
+  try {
+    const res = await $.mcp.call('ccd_window', 'open_session_in', { session_id: id, target: 'focus' })
+    if (res.isError) $.ui.toast(`못 열었습니다: ${textOf(res).slice(0, 80)}`)
+  } catch (err) {
+    $.ui.toast(`못 열었습니다. 사이드바에서 여세요 (${String(err).slice(0, 60)})`)
+  }
 }
 
 // repo마다 고정된 색. 상태 색(초록·노랑)과 겹치지 않는 색만 쓴다.
@@ -464,7 +498,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Input, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Input, Text } = $.ui.resolve(e)
     const d = await read($, detail)
     const b = await read($, board)
     const id = await read($, selected)
@@ -506,6 +540,18 @@ export const register: Register = on => {
               답변을 기다리는 질문
             </Text>
             <Text wrap="wrap">{c.question}</Text>
+            {(c.options?.length ?? 0) > 0 && (
+              <Box columnGap={1} flexWrap="wrap">
+                {(c.options ?? []).map((o, i) => (
+                  <Button key={`opt-${d.id}-${i}`} label={o} onPress={() => reply($, d.id, o)} />
+                ))}
+              </Box>
+            )}
+            {(c.appActions?.length ?? 0) > 0 && (
+              <Text dimColor wrap="wrap">
+                앱 버튼({(c.appActions ?? []).join(', ')})은 그 세션 화면에서만 누를 수 있습니다.
+              </Text>
+            )}
             <Input
               key={`reply-${d.id}`}
               label="답장 "
@@ -514,10 +560,10 @@ export const register: Register = on => {
               onSubmit={value => reply($, d.id, value)}
             />
             <Text dimColor wrap="wrap">
-              여기서 보낸 답장은 다른 세션이 보낸 메시지로 도착합니다. 운영 DB 변경처럼 되돌리기
-              어려운 작업은 그 세션을 열어 직접 승인해야 진행됩니다.
+              버튼과 답장은 다른 세션이 보낸 메시지로 도착합니다. 머지·배포·운영 DB 변경처럼
+              되돌리기 어려운 작업은 그 세션을 열어 카드에서 직접 눌러야 진행됩니다.
             </Text>
-            {d.link !== undefined && <Link href={d.link} label="이 세션 열기 →" />}
+            <Button key={`goto-${d.id}`} label="이 세션 열기 →" plain onPress={() => openSession($, d.id)} />
             {note !== null && <Text dimColor>{note}</Text>}
           </Box>
         )}
