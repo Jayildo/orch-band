@@ -22,6 +22,13 @@ import { phaseOf, questionOf, repoOf, summaryOf } from './register'
     expect(questionOf(r)).toBe('적용하려면 이 세션에 "적용 승인"이라고 직접 답해 주셔야 합니다.')
   })
 
+  test('머지·배포가 아직이라는 보고는 확인을 마쳤어도 답변 대기', () => {
+    const r =
+      '미리보기에서 DB와 맞는 것을 확인했습니다.\n\n**아직 안 한 것**\n- main 머지와 운영 배포는 아직입니다.'
+    expect(questionOf(r)).toBe('main 머지와 운영 배포는 아직입니다.')
+    expect(phaseOf(false, questionOf(r), r)).toBe('waiting')
+  })
+
   test('작업 중이면 질문이 있어도 작업 중', () => {
     expect(phaseOf(true, '머지할까요?')).toBe('working')
   })
