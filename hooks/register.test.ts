@@ -1,8 +1,41 @@
 import { expect, test } from 'claude-code/testing'
 
-import { phaseOf, questionOf, repoOf, summaryOf } from './register'
+import { pendingCardOf, phaseOf, projectDirName, questionOf, repoOf, summaryOf } from './register'
+
+const j = (o: unknown) => JSON.stringify(o)
+const wrap = (ask?: string) =>
+  j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'r', ...(ask ? { ask } : {}) } }] } })
+const userSays = (t: string) => j({ type: 'user', message: { role: 'user', content: t } })
 
 {
+  test('기록 폴더 이름은 영문·숫자 외를 -로', () => {
+    expect(projectDirName('C:\\work\\my-app\\.claude\\worktrees\\brave-cat-1a2b3c')).toBe(
+      'C--work-my-app--claude-worktrees-brave-cat-1a2b3c',
+    )
+  })
+
+  test('마지막 사용자 입력 뒤 wrap_up ask가 있으면 그 질문', () => {
+    const log = ['{"partial', userSays('진행해'), wrap('main에 머지해 운영에 배포할까요?'), j({ type: 'assistant', message: { content: [{ type: 'text', text: '보고' }] } })].join('\n')
+    expect(pendingCardOf(log)).toBe('main에 머지해 운영에 배포할까요?')
+  })
+
+  test('ask 없는 wrap_up은 기다림 없음, 카드 뒤 사용자 답이 오면 단서 없음', () => {
+    expect(pendingCardOf([userSays('a'), wrap()].join('\n'))).toBe('')
+    expect(pendingCardOf([wrap('머지할까요?'), userSays('머지해')].join('\n'))).toBe(null)
+  })
+
+  test('질문 대화창은 답(tool_result)이 오기 전까지 대기', () => {
+    const ask = j({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: { questions: [{ question: '어느 안으로?' }] } }] } })
+    const answer = j({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'A' }] } })
+    expect(pendingCardOf(ask)).toBe('어느 안으로?')
+    expect(pendingCardOf([ask, answer].join('\n'))).toBe(null)
+  })
+
+  test('isMeta 주입 메시지는 답으로 치지 않음', () => {
+    const meta = j({ type: 'user', isMeta: true, message: { content: '알림' } })
+    expect(pendingCardOf([wrap('배포할까요?'), meta].join('\n'))).toBe('배포할까요?')
+  })
+
   test('물음표로 끝나는 보고는 답변 대기', () => {
     const r = 'PR #12를 열었습니다.\n\n마이그레이션 2건을 적용할까요?'
     expect(questionOf(r)).toBe('마이그레이션 2건을 적용할까요?')

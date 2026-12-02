@@ -15,7 +15,94 @@ const PANE = 'orch-detail'
 const SERVER = 'ccd_session_mgmt'
 const EVENTS = 12
 
-type Row = Omit<Child, 'phase' | 'summary' | 'question'> & { isRunning: boolean }
+type Row = Omit<Child, 'phase' | 'summary' | 'question'> & { isRunning: boolean; cwd: string }
+
+// 하위 세션 기록 파일(~/.claude/projects/<폴더>/<세션>.jsonl)의 끝부분만 읽는다.
+const TAIL_BYTES = 512 * 1024
+
+// 작업 폴더 경로를 기록 폴더 이름으로 바꾼다: 영문·숫자 말고는 모두 '-'.
+export function projectDirName(cwd: string): string {
+  return cwd.replace(/[^A-Za-z0-9]/g, '-')
+}
+
+function textOfContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map((c: any) => (c?.type === 'text' && typeof c.text === 'string' ? c.text : '')).join('')
+}
+
+// 기록 끝부분에서, 사용자가 아직 답하지 않은 카드(wrap_up의 ask, 질문 대화창)를 찾는다.
+// 마지막 사용자 입력 뒤에 질문 있는 카드가 있으면 그 질문, 질문 없는 wrap_up으로 끝났으면 ''
+// (기다리는 것 없음), 카드 단서가 아예 없으면 null(보고문 문구로 짐작해야 함).
+export function pendingCardOf(jsonl: string): string | null {
+  let pending: string | null = null
+  let askId = ''
+  for (const line of jsonl.split('\n')) {
+    if (!line.startsWith('{')) continue
+    let o: any
+    try {
+      o = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const content = o?.message?.content
+    if (o?.type === 'assistant' && Array.isArray(content)) {
+      for (const c of content) {
+        if (c?.type !== 'tool_use') continue
+        if (c.name === 'mcp__ccd_turn__wrap_up') {
+          const ask = typeof c.input?.ask === 'string' ? c.input.ask.trim() : ''
+          pending = ask
+          askId = ''
+        } else if (c.name === 'AskUserQuestion') {
+          const q = c.input?.questions?.[0]?.question
+          pending = typeof q === 'string' && q.trim() !== '' ? q.trim() : '질문 대화창에 답해 주세요'
+          askId = typeof c.id === 'string' ? c.id : ''
+        }
+      }
+    } else if (o?.type === 'user' && o.isMeta !== true) {
+      if (Array.isArray(content) && content.some((c: any) => c?.type === 'tool_result')) {
+        if (askId !== '' && content.some((c: any) => c?.tool_use_id === askId)) {
+          pending = null
+          askId = ''
+        }
+        continue
+      }
+      // 사용자(또는 다른 세션)가 새로 말을 걸었으면 그전 카드는 지난 일이다.
+      if (textOfContent(content).trim() !== '') {
+        pending = null
+        askId = ''
+      }
+    }
+  }
+  return pending
+}
+
+// 그 세션 폴더의 가장 최근 기록 파일에서 답 안 한 카드를 읽는다. 못 읽으면 null.
+async function cardOf($: EngineInterface, projectsDir: string, cwd: string): Promise<string | null> {
+  if (projectsDir === '' || cwd === '') return null
+  try {
+    const dir = `${projectsDir}/${projectDirName(cwd)}`
+    const files = (await $.fs.list(dir)).filter(f => f.kind === 'file' && f.name.endsWith('.jsonl'))
+    const newest = [...files].sort((a, b) => b.mtimeMs - a.mtimeMs)[0]
+    if (newest === undefined) return null
+    const offset = Math.max(0, newest.size - TAIL_BYTES)
+    const text = await $.fs.read(`${dir}/${newest.name}`, { offset, length: newest.size - offset })
+    return pendingCardOf(typeof text === 'string' ? text : '')
+  } catch {
+    return null
+  }
+}
+
+// 이 세션 기록 파일의 두 단계 위가 ~/.claude/projects 다.
+async function projectsDirOf($: EngineInterface): Promise<string> {
+  try {
+    const { transcriptPath } = await $.session.info()
+    const parts = transcriptPath.split(/[\\/]/)
+    return parts.length > 2 ? parts.slice(0, -2).join('/') : ''
+  } catch {
+    return ''
+  }
+}
 
 // list_sessions 결과(JSON 텍스트)를 띠에 필요한 필드만 남겨 읽는다.
 export function parseSessions(text: string): Row[] {
@@ -28,6 +115,7 @@ export function parseSessions(text: string): Row[] {
       name: typeof r.name === 'string' ? r.name : String(r.title ?? r.sessionId),
       title: String(r.title ?? ''),
       repo: repoOf(r.cwd),
+      cwd: typeof r.cwd === 'string' ? r.cwd : '',
       isRunning: r.isRunning === true,
       prNumber: typeof r.prNumber === 'number' ? r.prNumber : undefined,
       prState: typeof r.prState === 'string' ? r.prState : undefined,
@@ -140,10 +228,17 @@ async function refresh($: EngineInterface): Promise<void> {
       } else {
         const rows = parseSessions(text)
         const reports = await Promise.all(rows.map(r => reportOf($, r.id)))
+        const projectsDir = await projectsDirOf($)
+        const cards = await Promise.all(
+          rows.map(r => (r.isRunning ? Promise.resolve(null) : cardOf($, projectsDir, r.cwd))),
+        )
         const children: Child[] = rows.map((r, i) => {
           const report = reports[i] ?? ''
-          const question = r.isRunning ? '' : questionOf(report)
-          const { isRunning, ...rest } = r
+          // 카드(앱의 다음 단계 상자·질문 대화창)가 가장 정확하다. 질문 없는 카드로 끝났으면
+          // 기다리는 것 없음. 카드 단서가 없을 때만 보고문 문구로 짐작한다.
+          const card = cards[i] ?? null
+          const question = r.isRunning ? '' : card !== null ? card : questionOf(report)
+          const { isRunning, cwd: _cwd, ...rest } = r
           return {
             ...rest,
             phase: phaseOf(isRunning, question, report, r.prState),
